@@ -1,0 +1,12 @@
+
+.git
+.venv
+backend/.venv
+node_modules
+dist
+__pycache__
+*.pyc
+*.hi
+*.o
+backend/new_sumfree
+
