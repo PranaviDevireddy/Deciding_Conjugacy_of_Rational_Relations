@@ -61,3 +61,11 @@ Thumbs.db
 
 # IDE settings
 .vscode/
+
+
+eslint.config.js
+index.html
+package.json
+package-lock.json
+pnpm-lock.yaml
+vite.config.js
