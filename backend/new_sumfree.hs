@@ -110,6 +110,8 @@ convert :: Pair -> Kind -> String -> Wset
 convert p Inner z' = convert_inner p z'
 convert p Outer z' = flip_kind (convert_inner (swap p) z')
 
+
+
 singleton :: Pair -> Wset -> Pair -> Wset
 singleton pre wg suf
     | redux == ("", "") = wg
@@ -120,7 +122,7 @@ singleton pre wg suf
             Infinite rho
                 | rho == ("", "") -> Infinite (primpair redux)
                 | rs == rho       -> Infinite (primpair redux)
-                | otherwise ->
+                | otherwise       ->
                     case unique_wit rho rs of
                         Nothing      -> No_witness
                         Just (k, z') -> convert pre k z'
@@ -135,6 +137,8 @@ singleton pre wg suf
         shifted = add_pair suf pre
         rs      = primpair shifted
 
+
+
 witness_set :: Expr -> Wset
 witness_set (Expr alphas gs)
   | not (conjpair redux)     = No_witness
@@ -146,6 +150,67 @@ witness_set (Expr alphas gs)
     subs    = map witness_set gs
     results = [ singleton (sum_pairs (take j alphas)) w (sum_pairs (drop j alphas))
               | (j, w) <- zip [1 ..] subs ]
+
+
+-- ---------------------------------------------------------------
+-- Conjugacy of a sum-free expression
+-- E = (a0,b0) G1* (a1,b1) ... Gk* (ak,bk)
+-- ---------------------------------------------------------------
+
+-- primitive-root pair of a starred sub-expression G*, if G is conjugate
+root_pair :: Expr -> Maybe Pair
+root_pair g@(Expr alphas _)
+  | conjpair r && conjugacy g = Just (primpair r)
+  | otherwise                 = Nothing
+  where r = sum_pairs alphas
+
+rotate1 :: [a] -> [a]
+rotate1 []       = []
+rotate1 (x : xs) = xs ++ [x]
+
+-- cyclic rotation of E: (ak a0) G1* (a1) ... G(k-1)* (a(k-1)) Gk* (eps,eps)
+rotate_expr :: Expr -> Expr
+rotate_expr e@(Expr alphas gs)
+  | null gs   = e
+  | otherwise = Expr (add_pair (last alphas) (head alphas)
+                      : init (tail alphas) ++ [("", "")]) gs
+
+conjugacy :: Expr -> Bool
+conjugacy e@(Expr alphas gs)
+  -- Step 1: a common witness exists -> YES
+  | witness_set e /= No_witness = True
+  -- (a) the redux must be a conjugate pair
+  | not (conjpair (sum_pairs alphas)) = False
+  | otherwise =
+      -- (b) every Gi* is conjugate and has a primitive-root pair
+      case mapM root_pair gs of
+        Nothing    -> False
+        Just roots ->
+          let rhos  = map fst roots     -- unprimed roots
+              rhos' = map snd roots     -- primed roots
+              as    = map fst alphas
+              bs    = map snd alphas
+              k     = length gs
+              -- (c) all unprimed roots conjugate to each other
+              condC = and [ conj r s | r <- rhos, s <- rhos ]
+              -- alpha-bar = (a1,...,a(k-1), ak a0); beta-bar likewise
+              abar  = if k == 0 then [] else init (tail as) ++ [last as ++ head as]
+              bbar  = if k == 0 then [] else init (tail bs) ++ [last bs ++ head bs]
+              -- (d) at most one alpha-bar_i is not an inner witness of (rho_i, rho_{i+1})
+              failsA = length [ () | (z, r, r2) <- zip3 abar rhos (rotate1 rhos)
+                                   , not (holds Inner (r, r2) z) ]
+              -- (e) same test for the primed roots
+              failsB = length [ () | (z, r, r2) <- zip3 bbar rhos' (rotate1 rhos')
+                                   , not (holds Inner (r, r2) z) ]
+          in if not condC || failsA > 1 || failsB > 1
+               then False
+               else if failsA == 0 && failsB == 0
+                      then True
+                      -- final decision: additional common-witness test
+                      else witness_set (rotate_expr e) /= No_witness
+
+describe_conj :: Expr -> String
+describe_conj e = "Conjugate: " ++ (if conjugacy e then "YES" else "NO")
 
 
 type Item = Either Pair Expr
@@ -220,4 +285,6 @@ main = do
       putStrLn l
       case parse_relation l of
         Left err -> putStrLn ("  ERROR: " ++ err)
-        Right e  -> putStrLn ("  " ++ describe (witness_set e))
+        Right e  -> do
+          putStrLn ("  " ++ describe (witness_set e))
+          putStrLn ("  " ++ describe_conj e)
