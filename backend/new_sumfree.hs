@@ -1,8 +1,7 @@
 module Main where
 
 import Data.Char (isSpace)
-import Data.List (isInfixOf, isSuffixOf)
-import Data.Maybe (isJust)
+import Data.List (isInfixOf, isSuffixOf, zip4)
 import System.IO
 
 
@@ -82,10 +81,16 @@ meet No_witness _ = No_witness
 meet _ No_witness = No_witness
 meet (Infinite ("", "")) w = w
 meet w (Infinite ("", "")) = w
-meet (Infinite r1) (Infinite r2) = Infinite r2
-meet (Unique k z) (Infinite r) = Unique k z
-meet (Infinite r) (Unique k z) = Unique k z 
-meet (Unique k1 z1) (Unique k2 z2) = if z1 == z2 && (k1 == k2 || null z1) then Unique k1 z1 else No_witness
+meet (Infinite r1) (Infinite r2)
+  | r1 == r2  = Infinite r1
+  | otherwise =
+      case unique_wit r1 r2 of
+        Nothing     -> No_witness
+        Just (k, z) -> Unique k z
+meet (Unique k z) (Infinite r) = if holds k r z then Unique k z else No_witness
+meet (Infinite r) (Unique k z) = meet (Unique k z) (Infinite r)
+meet (Unique k1 z1) (Unique k2 z2) =
+  if z1 == z2 && (k1 == k2 || null z1) then Unique k1 z1 else No_witness
 
 
 flip_kind :: Wset -> Wset
@@ -152,62 +157,74 @@ witness_set (Expr alphas gs)
               | (j, w) <- zip [1 ..] subs ]
 
 
--- ---------------------------------------------------------------
 -- Conjugacy of a sum-free expression
 -- E = (a0,b0) G1* (a1,b1) ... Gk* (ak,bk)
--- ---------------------------------------------------------------
+-- Theorem 7:  conjugate  iff  (1) E has a common witness
+--                         or  (2) every pair of E is conjugate to a word in w rho*
 
--- primitive-root pair of a starred sub-expression G*, if G is conjugate
-root_pair :: Expr -> Maybe Pair
-root_pair g@(Expr alphas _)
-  | conjpair r && conjugacy g = Just (primpair r)
-  | otherwise                 = Nothing
-  where r = sum_pairs alphas
+-- root of the pair under a star. G* is conjugate only if G has a common
+-- witness (Theorem 6), and fst(G*) is inside rho* only if that witness set
+-- is infinite, so only "Infinite r" gives a root
+root_of :: Expr -> Maybe Pair
+root_of g =
+  case witness_set g of
+    Infinite r | r /= ("", "") -> Just r
+    _                          -> Nothing
 
-rotate1 :: [a] -> [a]
-rotate1 []       = []
-rotate1 (x : xs) = xs ++ [x]
+-- a star whose body is only (eps,eps) changes nothing: remove it and
+-- join the fixed pairs on both sides
+drop_trivial :: Expr -> Expr
+drop_trivial (Expr alphas gs) = go (head alphas) [] [] (zip gs (tail alphas))
+  where
+    go cur as ss [] = Expr (reverse (cur : as)) (reverse ss)
+    go cur as ss ((g, a) : rest)
+      | witness_set g == Infinite ("", "") = go (add_pair cur a) as ss rest
+      | otherwise                          = go a (cur : as) (g : ss) rest
 
--- cyclic rotation of E: (ak a0) G1* (a1) ... G(k-1)* (a(k-1)) Gk* (eps,eps)
-rotate_expr :: Expr -> Expr
-rotate_expr e@(Expr alphas gs)
-  | null gs   = e
-  | otherwise = Expr (add_pair (last alphas) (head alphas)
-                      : init (tail alphas) ++ [("", "")]) gs
+-- connectors in cyclic order: (x1, ..., x(k-1), xk x0)
+connectors :: [String] -> [String]
+connectors xs = init (tail xs) ++ [last xs ++ head xs]
+
+-- Walk around the cycle  rho1^n1 c1 rho2^n2 c2 ... rhok^nk ck.
+-- The rho's can pass through a connector c between rho_j and rho_j+1
+-- when rho_j c = c rho_j+1.  If at most one connector fails, all rho's can
+-- be pushed to that place and every word is a rotation of  w rho^N.
+-- Returns (w, rho).
+side :: [String] -> [String] -> Maybe (String, String)
+side conns rhos =
+  case bad of
+    []  -> Just (concat conns, head rhos)
+    [f] -> Just (concat (drop f conns ++ take f conns), rhos !! f)
+    _   -> Nothing
+  where
+    nexts = tail rhos ++ [head rhos]
+    bad   = [ j | (j, c, r, r2) <- zip4 [0 :: Int ..] conns rhos nexts
+                , not (holds Inner (r, r2) c) ]
 
 conjugacy :: Expr -> Bool
-conjugacy e@(Expr alphas gs)
-  -- Step 1: a common witness exists -> YES
+conjugacy e0
   | witness_set e /= No_witness = True
-  -- (a) the redux must be a conjugate pair
   | not (conjpair (sum_pairs alphas)) = False
   | otherwise =
-      -- (b) every Gi* is conjugate and has a primitive-root pair
-      case mapM root_pair gs of
+      case mapM root_of gs of
         Nothing    -> False
         Just roots ->
-          let rhos  = map fst roots     -- unprimed roots
-              rhos' = map snd roots     -- primed roots
-              as    = map fst alphas
-              bs    = map snd alphas
-              k     = length gs
-              -- (c) all unprimed roots conjugate to each other
+          let rhos  = map fst roots
+              rhos' = map snd roots
               condC = and [ conj r s | r <- rhos, s <- rhos ]
-              -- alpha-bar = (a1,...,a(k-1), ak a0); beta-bar likewise
-              abar  = if k == 0 then [] else init (tail as) ++ [last as ++ head as]
-              bbar  = if k == 0 then [] else init (tail bs) ++ [last bs ++ head bs]
-              -- (d) at most one alpha-bar_i is not an inner witness of (rho_i, rho_{i+1})
-              failsA = length [ () | (z, r, r2) <- zip3 abar rhos (rotate1 rhos)
-                                   , not (holds Inner (r, r2) z) ]
-              -- (e) same test for the primed roots
-              failsB = length [ () | (z, r, r2) <- zip3 bbar rhos' (rotate1 rhos')
-                                   , not (holds Inner (r, r2) z) ]
-          in if not condC || failsA > 1 || failsB > 1
+          in if not condC
                then False
-               else if failsA == 0 && failsB == 0
-                      then True
-                      -- final decision: additional common-witness test
-                      else witness_set (rotate_expr e) /= No_witness
+               else
+                 case (side (connectors (map fst alphas)) rhos,
+                       side (connectors (map snd alphas)) rhos') of
+                   (Just (wa, ra), Just (wb, rb)) ->
+                       -- u ~ wa ra^N and v ~ wb rb^N for the same N = n1+...+nk
+                       let bound = 2 * (length wa + length ra) + 4
+                       in and [ conj (wa ++ rep n ra) (wb ++ rep n rb) | n <- [0 .. bound] ]
+                   _ -> False
+  where
+    e@(Expr alphas gs) = drop_trivial e0
+    rep n w = concat (replicate n w)
 
 describe_conj :: Expr -> String
 describe_conj e = "Conjugate: " ++ (if conjugacy e then "YES" else "NO")
@@ -219,7 +236,6 @@ parse_items :: String -> Either String ([Item], String)
 parse_items [] = Right ([], [])
 parse_items s@(')' : _ )= Right ([], s)
 parse_items ('(' : '(' : rest) = do
-  -- a group:  ( items )*
   (items, after) <- parse_items ('(' : rest)
   case after of
     (')' : '*' : more) -> do
@@ -250,7 +266,8 @@ parse_items ('(' : xs) =
 parse_items _ = Left "Expected a pair in the form (word,word)"
 
 decode_word :: String -> String
-decode_word "ε" = ""
+decode_word "ε"   = ""
+decode_word "eps" = ""
 decode_word w     = w
 
 
@@ -278,6 +295,8 @@ describe (Infinite (r, r')) =
 
 main :: IO ()
 main = do
+  hSetEncoding stdin utf8
+  hSetEncoding stdout utf8
   input <- getContents
   mapM_ run (filter (not . all isSpace) (lines input))
   where
